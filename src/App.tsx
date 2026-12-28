@@ -24,6 +24,7 @@ import {
 import { BottomNav } from './components/BottomNav';
 import { ExitConfirmModal } from './components/ExitConfirmModal';
 import { ExportModal } from './components/ExportModal';
+import { SplashScreenOverlay } from './components/SplashScreenOverlay';
 import { TopBar } from './components/TopBar';
 import { UpdateModal } from './components/UpdateModal';
 import { VisualizerGalleryModal } from './components/VisualizerGalleryModal';
@@ -384,9 +385,9 @@ export default function App() {
     };
   }, []);
 
-  // Hide native splash screen and silently check for APK updates on launch
+  // Hide native splash screen smoothly after app initializes and silently check for APK updates
   useEffect(() => {
-    hideNativeSplash();
+    hideNativeSplash(1100);
     checkForApkUpdate().then((info) => {
       if (info) setAvailableUpdate(info);
     });
@@ -2473,6 +2474,8 @@ export default function App() {
           setAvailableUpdate(null);
         }}
       />
+
+      <SplashScreenOverlay />
     </div>
   );
 }

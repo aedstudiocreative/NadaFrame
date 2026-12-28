@@ -43,13 +43,35 @@ export function isNativeApp(): boolean {
   return Boolean(cap?.isNativePlatform?.());
 }
 
-export function hideNativeSplash(): void {
+interface NadaFrameNativeBridge {
+  exitApp?: () => void;
+}
+
+declare global {
+  interface Window {
+    NadaFrameNative?: NadaFrameNativeBridge;
+    __nadaframeHandleBack?: () => void;
+  }
+}
+
+export function hideNativeSplash(delayMs = 900): void {
   const cap = getCapacitor();
   if (!cap?.isNativePlatform?.()) return;
-  cap.Plugins?.SplashScreen?.hide?.({ fadeOutDuration: 280 }).catch(() => {});
+  const doHide = () => {
+    cap.Plugins?.SplashScreen?.hide?.({ fadeOutDuration: 360 }).catch(() => {});
+  };
+  if (delayMs > 0) {
+    window.setTimeout(doHide, delayMs);
+  } else {
+    doHide();
+  }
 }
 
 export function exitNativeApp(): boolean {
+  if (typeof window !== 'undefined' && window.NadaFrameNative?.exitApp) {
+    window.NadaFrameNative.exitApp();
+    return true;
+  }
   const cap = getCapacitor();
   if (cap?.isNativePlatform?.() && cap.Plugins?.App?.exitApp) {
     cap.Plugins.App.exitApp();
@@ -59,30 +81,45 @@ export function exitNativeApp(): boolean {
 }
 
 export function subscribeNativeBackButton(handler: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+
+  // 1. Direct global hook invoked reliably by Android MainActivity OnBackPressedCallback
+  window.__nadaframeHandleBack = handler;
+
+  // 2. Fallback for Cordova/Capacitor window 'backbutton' event
+  const onDocBack = (e: Event) => {
+    e.preventDefault();
+    handler();
+  };
+  document.addEventListener('backbutton', onDocBack, false);
+
+  // 3. Capacitor @capacitor/app plugin listener (if registered)
   const cap = getCapacitor();
   const addListener = cap?.Plugins?.App?.addListener;
-  if (!cap?.isNativePlatform?.() || !addListener) {
-    return () => {};
-  }
-
   let removed = false;
   let removeFn: (() => void) | null = null;
 
-  addListener('backButton', () => {
-    handler();
-  })
-    .then((handle) => {
-      if (removed) {
-        handle.remove();
-      } else {
-        removeFn = handle.remove;
-      }
+  if (cap?.isNativePlatform?.() && addListener) {
+    addListener('backButton', () => {
+      handler();
     })
-    .catch(() => {});
+      .then((handle) => {
+        if (removed) {
+          handle.remove();
+        } else {
+          removeFn = handle.remove;
+        }
+      })
+      .catch(() => {});
+  }
 
   return () => {
     removed = true;
     removeFn?.();
+    if (window.__nadaframeHandleBack === handler) {
+      delete window.__nadaframeHandleBack;
+    }
+    document.removeEventListener('backbutton', onDocBack, false);
   };
 }
 

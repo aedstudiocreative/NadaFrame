@@ -91,12 +91,15 @@ jobs:
       - name: Pasang ikon & splash screen NadaFrame
         run: python3 scripts/generate-android-assets.py android/app/src/main/res
 
-      - name: Konfigurasi izin penyimpanan & tema Android
+      - name: Konfigurasi izin, splash styles.xml & MainActivity (back-to-exit native)
         shell: bash
         run: |
           python3 - << 'PY'
-          path = "android/app/src/main/AndroidManifest.xml"
-          with open(path, "r", encoding="utf-8") as f:
+          import os
+
+          # 1. AndroidManifest.xml: media permissions + disable predictive back bypass on Android 13+
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          with open(manifest_path, "r", encoding="utf-8") as f:
               xml = f.read()
 
           perms = [
@@ -112,9 +115,103 @@ jobs:
               xml = xml.replace("<application", "\n    ".join(missing) + "\n\n    <application", 1)
           if "android:requestLegacyExternalStorage" not in xml:
               xml = xml.replace("<application", '<application android:requestLegacyExternalStorage="true"', 1)
+          if "android:enableOnBackInvokedCallback" not in xml:
+              xml = xml.replace("<application", '<application android:enableOnBackInvokedCallback="false"', 1)
 
-          with open(path, "w", encoding="utf-8") as f:
+          with open(manifest_path, "w", encoding="utf-8") as f:
               f.write(xml)
+
+          # 2. res/values/styles.xml: dark amber-vinyl splash theme for Android 5 through 15
+          styles_path = "android/app/src/main/res/values/styles.xml"
+          os.makedirs(os.path.dirname(styles_path), exist_ok=True)
+          styles_xml = """<?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="AppTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
+                  <item name="colorPrimary">@color/colorPrimary</item>
+                  <item name="colorPrimaryDark">@color/colorPrimaryDark</item>
+                  <item name="colorAccent">@color/colorAccent</item>
+                  <item name="android:windowBackground">@color/splash_background</item>
+                  <item name="android:statusBarColor">@color/splash_background</item>
+                  <item name="android:navigationBarColor">@color/splash_background</item>
+              </style>
+
+              <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">
+                  <item name="windowActionBar">false</item>
+                  <item name="windowNoTitle">true</item>
+                  <item name="android:background">@null</item>
+                  <item name="android:windowBackground">@color/splash_background</item>
+                  <item name="android:statusBarColor">@color/splash_background</item>
+                  <item name="android:navigationBarColor">@color/splash_background</item>
+              </style>
+
+              <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
+                  <item name="android:background">@drawable/splash</item>
+                  <item name="android:windowBackground">@drawable/splash</item>
+                  <item name="windowSplashScreenBackground">@color/splash_background</item>
+                  <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_foreground</item>
+                  <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
+              </style>
+          </resources>
+          """
+          with open(styles_path, "w", encoding="utf-8") as f:
+              f.write("\n".join(line[10:] if line.startswith("          ") else line for line in styles_xml.splitlines()) + "\n")
+
+          # 3. MainActivity.java: intercept ALL back button & gesture events + expose NadaFrameNative.exitApp()
+          main_java_path = "android/app/src/main/java/com/aedstudiocreative/nadaframe/MainActivity.java"
+          os.makedirs(os.path.dirname(main_java_path), exist_ok=True)
+          main_java = """package com.aedstudiocreative.nadaframe;
+
+          import android.graphics.Color;
+          import android.os.Bundle;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebView;
+          import androidx.activity.OnBackPressedCallback;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              public class NadaFrameNativeBridge {
+                  @JavascriptInterface
+                  public void exitApp() {
+                      runOnUiThread(() -> finishAffinity());
+                  }
+              }
+
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  if (getWindow() != null) {
+                      int bg = Color.parseColor("#12110f");
+                      getWindow().getDecorView().setBackgroundColor(bg);
+                      getWindow().setStatusBarColor(bg);
+                      getWindow().setNavigationBarColor(bg);
+                  }
+
+                  if (getBridge() != null && getBridge().getWebView() != null) {
+                      WebView webView = getBridge().getWebView();
+                      webView.setBackgroundColor(Color.parseColor("#12110f"));
+                      webView.addJavascriptInterface(new NadaFrameNativeBridge(), "NadaFrameNative");
+                  }
+
+                  getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+                      @Override
+                      public void handleOnBackPressed() {
+                          runOnUiThread(() -> {
+                              if (getBridge() != null && getBridge().getWebView() != null) {
+                                  getBridge().getWebView().evaluateJavascript(
+                                      "if (typeof window.__nadaframeHandleBack === 'function') { window.__nadaframeHandleBack(); }",
+                                      null
+                                  );
+                              }
+                          });
+                      }
+                  });
+              }
+          }
+          """
+          with open(main_java_path, "w", encoding="utf-8") as f:
+              f.write("\n".join(line[10:] if line.startswith("          ") else line for line in main_java.splitlines()) + "\n")
+          print("Patched AndroidManifest.xml, styles.xml, and MainActivity.java successfully")
           PY
 
       - name: Siapkan keystore permanen AED (META-INF/AED.SF & META-INF/AED.RSA)
