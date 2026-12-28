@@ -30,16 +30,17 @@ jobs:
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
-          SDKMGR="$(find "${SDK_DIR}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [ -z "$SDKMGR" ]; then
-            SDKMGR="$(command -v sdkmanager || true)"
+          echo "Using ANDROID_HOME=${SDK_DIR}"
+          ls -la "${SDK_DIR}" || true
+          SDKMGR="${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMGR" ]; then
+            SDKMGR="$(command -v sdkmanager || find "${SDK_DIR}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)"
           fi
-          if [ -n "$SDKMGR" ]; then
-            chmod +x "$SDKMGR"
-            yes | "$SDKMGR" --sdk_root="${SDK_DIR}" --licenses >/dev/null || true
-            "$SDKMGR" --sdk_root="${SDK_DIR}" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-          else
-            echo "Warning: sdkmanager tidak ditemukan, memakai SDK bawaan runner."
+          if [ -n "$SDKMGR" ] && [ -x "$SDKMGR" ]; then
+            yes | "$SDKMGR" --sdk_root="${SDK_DIR}" --licenses >/dev/null 2>&1 || true
+            if [ ! -d "${SDK_DIR}/platforms/android-35" ] || [ ! -d "${SDK_DIR}/build-tools/35.0.0" ]; then
+              "$SDKMGR" --sdk_root="${SDK_DIR}" "platform-tools" "platforms;android-35" "build-tools;35.0.0" || true
+            fi
           fi
 
       - name: Install dependencies web
@@ -82,6 +83,7 @@ jobs:
       - name: Build Debug APK
         working-directory: android
         run: |
+          echo "sdk.dir=${ANDROID_HOME}" > local.properties
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
