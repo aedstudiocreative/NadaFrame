@@ -282,7 +282,6 @@ def write_android_res(res_dir: str) -> None:
             '    <color name="colorPrimary">#d97706</color>\n'
             '    <color name="colorPrimaryDark">#12110f</color>\n'
             '    <color name="colorAccent">#f59e0b</color>\n'
-            '    <color name="ic_launcher_background">#12110f</color>\n'
             '    <color name="splash_background">#12110f</color>\n'
             "</resources>\n"
         )
