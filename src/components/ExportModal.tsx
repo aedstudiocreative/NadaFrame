@@ -1,5 +1,5 @@
 import React from 'react';
-import { Camera, CheckCircle2, Download, Film, Loader2, X } from 'lucide-react';
+import { Camera, CheckCircle2, Download, Film, Loader2, Share2, X } from 'lucide-react';
 import { formatTimecodePrecise } from '../engine/demoAudio';
 import { AspectRatioPreset, ExportConfig } from '../types/studio';
 
@@ -17,6 +17,11 @@ interface ExportModalProps {
   errorMsg: string | null;
   downloadUrl: string | null;
   downloadExt: string;
+  isSaving?: boolean;
+  savedLocation?: string | null;
+  canShareSaved?: boolean;
+  onSaveVideo: () => void;
+  onShareSaved?: () => void;
   onStartExport: () => void;
   onCancelExport: () => void;
   onDownloadPng: () => void;
@@ -36,6 +41,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   errorMsg,
   downloadUrl,
   downloadExt,
+  isSaving = false,
+  savedLocation = null,
+  canShareSaved = false,
+  onSaveVideo,
+  onShareSaved,
   onStartExport,
   onCancelExport,
   onDownloadPng,
@@ -225,15 +235,40 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 playsInline
                 className="w-full max-h-60 rounded-xl bg-black border border-[#e5e0d6] dark:border-[#2a2824] mx-auto"
               />
+              {errorMsg && (
+                <div className="text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl p-3">
+                  {errorMsg}
+                </div>
+              )}
+              {savedLocation && (
+                <div className="text-xs text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/60 rounded-xl p-2.5">
+                  Tersimpan di: <strong>{savedLocation}</strong>
+                </div>
+              )}
               <div className="flex flex-col gap-2">
-                <a
-                  href={downloadUrl}
-                  download={`nadaframe-${Date.now()}.${downloadExt}`}
-                  className="btn-3d-amber w-full py-3.5 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-[#12110f] text-sm font-bold inline-flex items-center justify-center gap-2"
+                <button
+                  type="button"
+                  onClick={onSaveVideo}
+                  disabled={isSaving}
+                  className="btn-3d-amber w-full py-3.5 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 dark:bg-amber-500 dark:hover:bg-amber-400 disabled:opacity-60 text-white dark:text-[#12110f] text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  <Download className="w-4 h-4" />
-                  Simpan Video (.{downloadExt})
-                </a>
+                  {isSaving ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Download className="w-4 h-4" />
+                  )}
+                  {isSaving ? 'Menyimpan...' : `Simpan Video (.${downloadExt})`}
+                </button>
+                {canShareSaved && onShareSaved && (
+                  <button
+                    type="button"
+                    onClick={onShareSaved}
+                    className="btn-3d w-full py-2.5 px-4 rounded-xl border border-[#e5e0d6] dark:border-[#2e2c27] bg-white dark:bg-[#1b1917] text-[#171512] dark:text-[#e6e1d7] text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    Bagikan / Simpan ke Galeri
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={onClose}

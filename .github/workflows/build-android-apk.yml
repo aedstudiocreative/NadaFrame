@@ -6,12 +6,33 @@ on:
     tags:
       - "v*"
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Hitung versi APK otomatis
+        id: ver
+        shell: bash
+        run: |
+          BASE_CODE=100
+          VERSION_CODE=$((BASE_CODE + GITHUB_RUN_NUMBER))
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION_NAME="${GITHUB_REF_NAME#v}"
+            TAG_NAME="${GITHUB_REF_NAME}"
+          else
+            VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+            TAG_NAME="v${VERSION_NAME}"
+          fi
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Build NadaFrame v${VERSION_NAME} (versionCode=${VERSION_CODE})"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -30,8 +51,6 @@ jobs:
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
-          echo "Using ANDROID_HOME=${SDK_DIR}"
-          ls -la "${SDK_DIR}" || true
           SDKMGR="${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMGR" ]; then
             SDKMGR="$(command -v sdkmanager || find "${SDK_DIR}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)"
@@ -49,24 +68,39 @@ jobs:
       - name: Build web app ke dist/
         env:
           VITE_BASE_PATH: ./
+          VITE_APP_VERSION: ${{ steps.ver.outputs.version_name }}
+          VITE_APP_VERSION_CODE: ${{ steps.ver.outputs.version_code }}
+          VITE_GITHUB_REPO: ${{ github.repository }}
         run: npm run build
 
       - name: Install Capacitor & buat proyek Android
         run: |
-          npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          npm install --no-save --legacy-peer-deps \
+            @capacitor/core@7 \
+            @capacitor/cli@7 \
+            @capacitor/android@7 \
+            @capacitor/app@7 \
+            @capacitor/filesystem@7 \
+            @capacitor/share@7 \
+            @capacitor/splash-screen@7
           if [ ! -d "android" ]; then
             npx cap add android
           fi
           npx cap sync android
 
-      - name: Tambahkan izin media di AndroidManifest.xml
+      - name: Pasang ikon & splash screen NadaFrame
+        run: python3 scripts/generate-android-assets.py android/app/src/main/res
+
+      - name: Konfigurasi izin penyimpanan & tema Android
         shell: bash
         run: |
           python3 - << 'PY'
           path = "android/app/src/main/AndroidManifest.xml"
           with open(path, "r", encoding="utf-8") as f:
               xml = f.read()
+
           perms = [
+              '<uses-permission android:name="android.permission.INTERNET" />',
               '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
               '<uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />',
               '<uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />',
@@ -76,20 +110,131 @@ jobs:
           missing = [p for p in perms if p not in xml]
           if missing:
               xml = xml.replace("<application", "\n    ".join(missing) + "\n\n    <application", 1)
-              with open(path, "w", encoding="utf-8") as f:
-                  f.write(xml)
+          if "android:requestLegacyExternalStorage" not in xml:
+              xml = xml.replace("<application", '<application android:requestLegacyExternalStorage="true"', 1)
+
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(xml)
           PY
 
-      - name: Build Debug APK
+      - name: Siapkan keystore permanen AED (META-INF/AED.SF & META-INF/AED.RSA)
+        id: sign
+        shell: bash
+        env:
+          AED_KEYSTORE_BASE64: ${{ secrets.AED_KEYSTORE_BASE64 }}
+          AED_KEYSTORE_PASSWORD: ${{ secrets.AED_KEYSTORE_PASSWORD }}
+          AED_KEY_PASSWORD: ${{ secrets.AED_KEY_PASSWORD }}
+        run: |
+          if [ -z "$AED_KEYSTORE_BASE64" ] || [ -z "$AED_KEYSTORE_PASSWORD" ]; then
+            echo "::error::Secret AED_KEYSTORE_BASE64 / AED_KEYSTORE_PASSWORD belum disetel! Jalankan scripts/generate-aed-keystore.sh sekali lalu simpan ke GitHub Settings -> Secrets and variables -> Actions agar tanda tangan META-INF/AED.SF & META-INF/AED.RSA permanen untuk auto-update."
+            exit 1
+          fi
+          printf '%s' "$AED_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > android/app/aed-release.jks
+          if [ -z "$AED_KEY_PASSWORD" ]; then
+            echo "AED_KEY_PASSWORD=$AED_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          fi
+          echo "Memeriksa sertifikat keystore AED:"
+          keytool -list -v -keystore android/app/aed-release.jks -alias aed -storepass "$AED_KEYSTORE_PASSWORD" | grep -E "Alias name:|Owner:|Signature algorithm|Valid from:" || true
+
+      - name: Konfigurasi build.gradle (versi otomatis & tanda tangan AED v1+v2)
+        shell: bash
+        env:
+          VERSION_CODE: ${{ steps.ver.outputs.version_code }}
+          VERSION_NAME: ${{ steps.ver.outputs.version_name }}
+        run: |
+          python3 - << 'PY'
+          import os, re
+
+          gradle_path = "android/app/build.gradle"
+          with open(gradle_path, "r", encoding="utf-8") as f:
+              content = f.read()
+
+          vcode = os.environ["VERSION_CODE"]
+          vname = os.environ["VERSION_NAME"]
+
+          content = re.sub(r"versionCode\s+\d+", f"versionCode {vcode}", content, count=1)
+          content = re.sub(r'versionName\s+"[^"]+"', f'versionName "{vname}"', content, count=1)
+
+          if "signingConfig signingConfigs.release" not in content:
+              content = re.sub(
+                  r"(buildTypes\s*\{\s*release\s*\{)",
+                  r"\1\n            signingConfig signingConfigs.release",
+                  content,
+                  count=1,
+              )
+
+          signing_block = """
+              signingConfigs {
+                  release {
+                      storeFile file("aed-release.jks")
+                      storePassword System.getenv("AED_KEYSTORE_PASSWORD")
+                      keyAlias "aed"
+                      keyPassword System.getenv("AED_KEY_PASSWORD") ?: System.getenv("AED_KEYSTORE_PASSWORD")
+                      v1SigningEnabled true
+                      v2SigningEnabled true
+                  }
+              }
+          """
+          if "signingConfigs {" not in content:
+              content = content.replace("buildTypes {", signing_block + "\n    buildTypes {", 1)
+
+          with open(gradle_path, "w", encoding="utf-8") as f:
+              f.write(content)
+          PY
+
+      - name: Build Signed Release APK
         working-directory: android
+        env:
+          AED_KEYSTORE_PASSWORD: ${{ secrets.AED_KEYSTORE_PASSWORD }}
+          AED_KEY_PASSWORD: ${{ secrets.AED_KEY_PASSWORD }}
         run: |
           echo "sdk.dir=${ANDROID_HOME}" > local.properties
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleRelease --no-daemon
 
-      - name: Upload artefak APK
+      - name: Verifikasi tanda tangan META-INF/AED.SF & META-INF/AED.RSA
+        shell: bash
+        env:
+          VERSION_NAME: ${{ steps.ver.outputs.version_name }}
+        run: |
+          APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+          APK_OUT="NadaFrame-v${VERSION_NAME}.apk"
+          cp "$APK_SRC" "$APK_OUT"
+
+          echo "=== Isi META-INF ==="
+          unzip -l "$APK_OUT" | grep -i "META-INF/AED"
+          unzip -l "$APK_OUT" | grep -q "META-INF/AED.SF"
+          unzip -l "$APK_OUT" | grep -q "META-INF/AED.RSA"
+
+          echo "=== Sertifikat APK ==="
+          keytool -printcert -jarfile "$APK_OUT" | grep -E "Owner:|Issuer:|SHA256:"
+
+          echo "=== Verifikasi apksigner ==="
+          SDK_DIR="${ANDROID_HOME}"
+          APKSIGNER="$(find "${SDK_DIR}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose --print-certs "$APK_OUT"
+          fi
+
+      - name: Hapus keystore sementara dari runner
+        if: always()
+        run: rm -f android/app/aed-release.jks
+
+      - name: Upload artefak Signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: NadaFrame-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: NadaFrame-v${{ steps.ver.outputs.version_name }}-apk
+          path: NadaFrame-v${{ steps.ver.outputs.version_name }}.apk
           retention-days: 30
+
+      - name: Publikasikan GitHub Release untuk auto-update APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag_name }}
+          name: NadaFrame v${{ steps.ver.outputs.version_name }}
+          body: |
+            Rilis resmi NadaFrame v${{ steps.ver.outputs.version_name }} (build ${{ steps.ver.outputs.version_code }}).
+            Ditandatangani permanen oleh **AED STUDIO CREATIVE** (`CN=AED STUDIO CREATIVE, OU=MALANGBONG, O=GARUT, C=ID`).
+            Install langsung di atas versi lama tanpa perlu hapus aplikasi.
+          files: NadaFrame-v${{ steps.ver.outputs.version_name }}.apk
+          make_latest: "true"

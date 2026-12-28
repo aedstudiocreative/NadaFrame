@@ -22,11 +22,22 @@ import {
   Upload,
 } from 'lucide-react';
 import { BottomNav } from './components/BottomNav';
+import { ExitConfirmModal } from './components/ExitConfirmModal';
 import { ExportModal } from './components/ExportModal';
 import { TopBar } from './components/TopBar';
+import { UpdateModal } from './components/UpdateModal';
 import { VisualizerGalleryModal } from './components/VisualizerGalleryModal';
 import { VisualizerMiniCanvas } from './components/VisualizerMiniCanvas';
 import { WaveformTrimmer } from './components/WaveformTrimmer';
+import { AppUpdateInfo, checkForApkUpdate } from './utils/appUpdater';
+import {
+  exitNativeApp,
+  hideNativeSplash,
+  openExternalUrl,
+  saveBlobFile,
+  shareFileUri,
+  subscribeNativeBackButton,
+} from './utils/nativeBridge';
 import {
   ASPECT_RATIOS,
   COLOR_PALETTES,
@@ -238,6 +249,13 @@ export default function App() {
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportDownloadUrl, setExportDownloadUrl] = useState<string | null>(null);
   const [exportDownloadExt, setExportDownloadExt] = useState('mp4');
+  const [exportVideoBlob, setExportVideoBlob] = useState<Blob | null>(null);
+  const [isSavingExport, setIsSavingExport] = useState(false);
+  const [savedExportLocation, setSavedExportLocation] = useState<string | null>(null);
+  const [savedExportUri, setSavedExportUri] = useState<string | null>(null);
+  const [saveToast, setSaveToast] = useState<{ message: string; uri?: string } | null>(null);
+  const [isExitConfirmOpen, setIsExitConfirmOpen] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<AppUpdateInfo | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
 
   // Refs
@@ -364,6 +382,77 @@ export default function App() {
       }
       exportAbortRef.current?.abort();
     };
+  }, []);
+
+  // Hide native splash screen and silently check for APK updates on launch
+  useEffect(() => {
+    hideNativeSplash();
+    checkForApkUpdate().then((info) => {
+      if (info) setAvailableUpdate(info);
+    });
+  }, []);
+
+  // Back-to-exit handler shared by Android hardware/gesture back button and mobile Web history
+  const backStateRef = useRef({
+    isExitConfirmOpen,
+    availableUpdate,
+    isGalleryModalOpen,
+    isExportOpen,
+    isExporting,
+  });
+  useEffect(() => {
+    backStateRef.current = {
+      isExitConfirmOpen,
+      availableUpdate,
+      isGalleryModalOpen,
+      isExportOpen,
+      isExporting,
+    };
+  }, [isExitConfirmOpen, availableUpdate, isGalleryModalOpen, isExportOpen, isExporting]);
+
+  useEffect(() => {
+    const handleBack = () => {
+      const s = backStateRef.current;
+      if (s.isExitConfirmOpen) {
+        setIsExitConfirmOpen(false);
+        return;
+      }
+      if (s.availableUpdate) {
+        setAvailableUpdate(null);
+        return;
+      }
+      if (s.isGalleryModalOpen) {
+        setIsGalleryModalOpen(false);
+        return;
+      }
+      if (s.isExportOpen) {
+        if (!s.isExporting) setIsExportOpen(false);
+        return;
+      }
+      setIsExitConfirmOpen(true);
+    };
+
+    const unsubNative = subscribeNativeBackButton(handleBack);
+
+    // Web/PWA history guard so pressing Back opens confirmation modal cleanly
+    const onPopState = () => {
+      handleBack();
+      window.history.pushState({ nadaframeGuard: true }, '');
+    };
+    window.history.pushState({ nadaframeGuard: true }, '');
+    window.addEventListener('popstate', onPopState);
+
+    return () => {
+      unsubNative();
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, []);
+
+  const showToast = useCallback((message: string, uri?: string) => {
+    setSaveToast({ message, uri });
+    setTimeout(() => {
+      setSaveToast((curr) => (curr?.message === message ? null : curr));
+    }, 5500);
   }, []);
 
   const aspect = useMemo(
@@ -887,16 +976,14 @@ export default function App() {
         bassGain: trim.bassGain,
         trebleGain: trim.trebleGain,
       });
-      const url = URL.createObjectURL(wavBlob);
-      const a = document.createElement('a');
-      a.href = url;
       const safeName = currentTrack.name.replace(/[^a-zA-Z0-9-_ ]/g, '').trim() || 'audio-edit';
-      a.download = `${safeName}.wav`;
-      a.style.display = 'none';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      const saved = await saveBlobFile(wavBlob, `${safeName}.wav`);
+      showToast(
+        saved.method === 'native'
+          ? `Audio tersimpan di ${saved.location}`
+          : `Audio diunduh: ${saved.location}`,
+        saved.uri
+      );
     } catch (err) {
       console.error('Gagal mengekspor WAV:', err);
       setAudioError('Gagal mengekspor audio WAV. Coba potong durasi lebih pendek.');
@@ -955,6 +1042,9 @@ export default function App() {
       URL.revokeObjectURL(exportDownloadUrl);
     }
     setExportDownloadUrl(null);
+    setExportVideoBlob(null);
+    setSavedExportLocation(null);
+    setSavedExportUri(null);
     setExportError(null);
     setIsExportOpen(true);
   };
@@ -1014,8 +1104,11 @@ export default function App() {
       });
 
       const url = URL.createObjectURL(blob);
+      setExportVideoBlob(blob);
       setExportDownloadUrl(url);
       setExportDownloadExt(ext);
+      setSavedExportLocation(null);
+      setSavedExportUri(null);
     } catch (err) {
       if ((err as Error).message !== 'Ekspor dibatalkan oleh pengguna.') {
         setExportError((err as Error).message || 'Terjadi kesalahan saat membuat video.');
@@ -1025,17 +1118,45 @@ export default function App() {
     }
   };
 
+  const handleSaveExportedVideo = async () => {
+    if (!exportVideoBlob || isSavingExport) return;
+    setIsSavingExport(true);
+    setExportError(null);
+    try {
+      const safeName = `nadaframe-${Date.now()}.${exportDownloadExt}`;
+      const saved = await saveBlobFile(exportVideoBlob, safeName);
+      setSavedExportLocation(saved.location);
+      setSavedExportUri(saved.uri || null);
+      showToast(
+        saved.method === 'native'
+          ? `Video tersimpan di ${saved.location}`
+          : `Video diunduh: ${saved.location}`,
+        saved.uri
+      );
+    } catch (err) {
+      setExportError((err as Error).message || 'Gagal menyimpan video ke perangkat.');
+    } finally {
+      setIsSavingExport(false);
+    }
+  };
+
   const handleDownloadPng = () => {
     const canvas = previewCanvasRef.current;
     if (!canvas) return;
-    const url = canvas.toDataURL('image/png');
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `nadaframe-cover-${Date.now()}.png`;
-    a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    canvas.toBlob(async (blob) => {
+      if (!blob) return;
+      try {
+        const saved = await saveBlobFile(blob, `nadaframe-cover-${Date.now()}.png`);
+        showToast(
+          saved.method === 'native'
+            ? `Cover tersimpan di ${saved.location}`
+            : `Cover diunduh: ${saved.location}`,
+          saved.uri
+        );
+      } catch (err) {
+        setAudioError((err as Error).message || 'Gagal menyimpan gambar cover.');
+      }
+    }, 'image/png');
   };
 
   const sampleFilterUrl = activeMedia?.type === 'image' ? activeMedia.url : STARTER_MEDIA[0].url;
@@ -2274,6 +2395,26 @@ export default function App() {
       {/* Fixed Simple Bottom Navigation */}
       <BottomNav activeTab={activeTab} onChangeTab={setActiveTab} />
 
+      {/* Save Toast (Web & Android APK) */}
+      {saveToast && (
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[60] max-w-[92vw] w-fit rounded-xl border border-emerald-300 dark:border-emerald-800 bg-white/95 dark:bg-[#181715]/95 backdrop-blur-md shadow-xl px-3.5 py-2.5 flex items-center gap-3 text-xs text-[#171512] dark:text-[#f5f2eb]">
+          <span className="font-medium truncate">{saveToast.message}</span>
+          {saveToast.uri && (
+            <button
+              type="button"
+              onClick={() => {
+                if (saveToast.uri) {
+                  shareFileUri(saveToast.uri, currentTrack.name).catch(() => {});
+                }
+              }}
+              className="px-2.5 py-1 rounded-lg bg-amber-600 dark:bg-amber-500 text-white dark:text-[#12110f] font-semibold shrink-0 cursor-pointer"
+            >
+              Bagikan
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Modals */}
       <VisualizerGalleryModal
         isOpen={isGalleryModalOpen}
@@ -2296,12 +2437,41 @@ export default function App() {
         errorMsg={exportError}
         downloadUrl={exportDownloadUrl}
         downloadExt={exportDownloadExt}
+        isSaving={isSavingExport}
+        savedLocation={savedExportLocation}
+        canShareSaved={Boolean(savedExportUri)}
+        onSaveVideo={handleSaveExportedVideo}
+        onShareSaved={() => {
+          if (savedExportUri) {
+            shareFileUri(savedExportUri, currentTrack.name).catch(() => {});
+          }
+        }}
         onStartExport={handleStartExport}
         onCancelExport={() => {
           exportAbortRef.current?.abort();
           setIsExporting(false);
         }}
         onDownloadPng={handleDownloadPng}
+      />
+
+      <ExitConfirmModal
+        isOpen={isExitConfirmOpen}
+        onCancel={() => setIsExitConfirmOpen(false)}
+        onConfirmExit={() => {
+          setIsExitConfirmOpen(false);
+          if (!exitNativeApp()) {
+            window.close();
+          }
+        }}
+      />
+
+      <UpdateModal
+        update={availableUpdate}
+        onDismiss={() => setAvailableUpdate(null)}
+        onUpdate={(url) => {
+          openExternalUrl(url);
+          setAvailableUpdate(null);
+        }}
       />
     </div>
   );
