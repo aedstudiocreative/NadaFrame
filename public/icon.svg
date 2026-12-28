@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1f1b16"/>
+      <stop offset="100%" stop-color="#110f0d"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="96" y1="96" x2="416" y2="416" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fde68a"/>
+      <stop offset="48%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#b45309"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="40" y="40" width="432" height="432" rx="84" stroke="url(#amber)" stroke-opacity="0.32" stroke-width="6"/>
+  <!-- Outer Vinyl Ring -->
+  <circle cx="256" cy="256" r="142" stroke="url(#amber)" stroke-width="26"/>
+  <!-- Equalizer / Soundwave Bars -->
+  <rect x="176" y="220" width="22" height="72" rx="11" fill="url(#amber)"/>
+  <rect x="214" y="176" width="22" height="160" rx="11" fill="url(#amber)"/>
+  <rect x="252" y="148" width="22" height="216" rx="11" fill="#fef3c7"/>
+  <rect x="290" y="192" width="22" height="128" rx="11" fill="url(#amber)"/>
+  <rect x="328" y="228" width="22" height="56" rx="11" fill="url(#amber)"/>
+</svg>

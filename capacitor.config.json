@@ -1,0 +1,24 @@
+{
+  "appId": "com.aedstudiocreative.nadaframe",
+  "appName": "NadaFrame",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "backgroundColor": "#12110f",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": false
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false,
+    "backgroundColor": "#12110f"
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 1200,
+      "backgroundColor": "#12110f",
+      "showSpinner": false
+    }
+  }
+}

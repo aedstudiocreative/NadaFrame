@@ -1,0 +1,6 @@
+{
+  "name": "NadaFrame",
+  "description": "Studio web untuk menambahkan musik ke foto dan video dengan pemotongan audio waveform, filter visual sinematik, dan 300 visualizer modern yang reaktif terhadap irama.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
