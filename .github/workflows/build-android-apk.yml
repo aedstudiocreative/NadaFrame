@@ -192,17 +192,57 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
-      - name: Verifikasi tanda tangan META-INF/AED.SF & META-INF/AED.RSA
+      - name: Tandatangani ulang (AED) & verifikasi META-INF/AED.SF + META-INF/AED.RSA
         shell: bash
         env:
           VERSION_NAME: ${{ steps.ver.outputs.version_name }}
+          AED_KEYSTORE_PASSWORD: ${{ secrets.AED_KEYSTORE_PASSWORD }}
+          AED_KEY_PASSWORD: ${{ secrets.AED_KEY_PASSWORD }}
         run: |
           APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+          APK_STRIP="unsigned-strip.apk"
+          APK_ALIGNED="aligned.apk"
           APK_OUT="NadaFrame-v${VERSION_NAME}.apk"
-          cp "$APK_SRC" "$APK_OUT"
+          KEY_PASS="${AED_KEY_PASSWORD:-$AED_KEYSTORE_PASSWORD}"
+          export KEY_PASS
+
+          # Strip default AGP META-INF/CERT.* entries while keeping exact compression flags (e.g. resources.arsc uncompressed)
+          python3 - << 'PY'
+          import zipfile
+
+          src = "android/app/build/outputs/apk/release/app-release.apk"
+          dst = "unsigned-strip.apk"
+          skip_ext = (".sf", ".rsa", ".dsa", ".ec")
+
+          with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(dst, "w") as zout:
+              for info in zin.infolist():
+                  name_low = info.filename.lower()
+                  if name_low.startswith("meta-inf/") and (name_low.endswith(skip_ext) or name_low == "meta-inf/manifest.mf"):
+                      continue
+                  zout.writestr(info, zin.read(info.filename))
+          PY
+
+          SDK_DIR="${ANDROID_HOME}"
+          ZIPALIGN="$(find "${SDK_DIR}/build-tools" -name zipalign -type f 2>/dev/null | sort -V | tail -n 1)"
+          APKSIGNER="$(find "${SDK_DIR}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1)"
+
+          "$ZIPALIGN" -f -p 4 "$APK_STRIP" "$APK_ALIGNED"
+          "$APKSIGNER" sign \
+            --ks android/app/aed-release.jks \
+            --ks-key-alias aed \
+            --ks-pass env:AED_KEYSTORE_PASSWORD \
+            --key-pass env:KEY_PASS \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --v1-signer-name AED \
+            --out "$APK_OUT" \
+            "$APK_ALIGNED"
+
+          rm -f "$APK_STRIP" "$APK_ALIGNED"
 
           echo "=== Isi META-INF ==="
-          unzip -l "$APK_OUT" | grep -i "META-INF/AED"
+          unzip -l "$APK_OUT" | grep -i "META-INF/"
           unzip -l "$APK_OUT" | grep -q "META-INF/AED.SF"
           unzip -l "$APK_OUT" | grep -q "META-INF/AED.RSA"
 
@@ -210,11 +250,7 @@ jobs:
           keytool -printcert -jarfile "$APK_OUT" | grep -E "Owner:|Issuer:|SHA256:"
 
           echo "=== Verifikasi apksigner ==="
-          SDK_DIR="${ANDROID_HOME}"
-          APKSIGNER="$(find "${SDK_DIR}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --verbose --print-certs "$APK_OUT"
-          fi
+          "$APKSIGNER" verify --verbose --print-certs "$APK_OUT"
 
       - name: Hapus keystore sementara dari runner
         if: always()
